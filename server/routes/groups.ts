@@ -1,9 +1,9 @@
 import { Router, type Request, type Response } from 'express';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { customAlphabet } from 'nanoid';
 import { z } from 'zod';
 import { db } from '../db';
-import { groups, groupMembers, users, expenses } from '../db/schema';
+import { groups, groupMembers, users, expenses, expenseSplits } from '../db/schema';
 import { requireAuth, getSession } from '../auth';
 import { computeGroupBalances, simplifyDebts } from '../balances';
 
@@ -79,6 +79,108 @@ router.get('/', requireAuth, async (req: Request, res: Response) => {
   }));
 
   res.json({ groups: result });
+});
+
+// GET /api/groups/overview — cross-group spending summary (define before :id)
+router.get('/overview', requireAuth, async (req: Request, res: Response) => {
+  const session = getSession(req)!;
+  const userId = session.userId;
+
+  const memberships = await db
+    .select({ groupId: groupMembers.groupId })
+    .from(groupMembers)
+    .where(eq(groupMembers.userId, userId));
+  const groupIds = memberships.map((m) => m.groupId);
+
+  if (groupIds.length === 0) {
+    res.json({
+      totals: { groupCount: 0, totalSpent: 0, yourPaid: 0, yourShare: 0 },
+      spendByMonth: [],
+      topCategories: [],
+      spendByGroup: [],
+    });
+    return;
+  }
+
+  const rows = await db
+    .select({
+      groupId: expenses.groupId,
+      category: expenses.category,
+      amountCents: expenses.amountCents,
+      paidById: expenses.paidById,
+      createdAt: expenses.createdAt,
+    })
+    .from(expenses)
+    .where(inArray(expenses.groupId, groupIds));
+
+  const totalSpent = rows.reduce((s, r) => s + r.amountCents, 0);
+  const yourPaid = rows
+    .filter((r) => r.paidById === userId)
+    .reduce((s, r) => s + r.amountCents, 0);
+
+  // Your share across all splits
+  const [shareRow] = await db
+    .select({ share: sql<number>`COALESCE(sum(${expenseSplits.shareCents}), 0)::int` })
+    .from(expenseSplits)
+    .innerJoin(expenses, eq(expenses.id, expenseSplits.expenseId))
+    .where(and(eq(expenseSplits.userId, userId), inArray(expenses.groupId, groupIds)));
+  const yourShare = shareRow?.share ?? 0;
+
+  // Spend by month (last 6 months, continuous)
+  const monthMap = new Map<string, number>();
+  for (let i = 5; i >= 0; i--) {
+    const d = new Date();
+    d.setMonth(d.getMonth() - i);
+    monthMap.set(d.toISOString().slice(0, 7), 0);
+  }
+  for (const r of rows) {
+    const key = new Date(r.createdAt).toISOString().slice(0, 7);
+    if (monthMap.has(key)) {
+      monthMap.set(key, (monthMap.get(key) ?? 0) + r.amountCents);
+    }
+  }
+  const spendByMonth = Array.from(monthMap.entries()).map(([month, amountCents]) => ({
+    month,
+    amountCents,
+  }));
+
+  // Top categories
+  const catMap = new Map<string, number>();
+  for (const r of rows) {
+    catMap.set(r.category, (catMap.get(r.category) ?? 0) + r.amountCents);
+  }
+  const topCategories = Array.from(catMap.entries())
+    .map(([category, amountCents]) => ({ category, amountCents }))
+    .sort((a, b) => b.amountCents - a.amountCents)
+    .slice(0, 6);
+
+  // Spend by group
+  const groupRows = await db
+    .select({ id: groups.id, name: groups.name, emoji: groups.emoji })
+    .from(groups)
+    .where(inArray(groups.id, groupIds));
+  const groupTotal = new Map<string, number>();
+  for (const r of rows) {
+    groupTotal.set(r.groupId, (groupTotal.get(r.groupId) ?? 0) + r.amountCents);
+  }
+  const spendByGroup = groupRows
+    .map((g) => ({
+      name: `${g.emoji} ${g.name}`,
+      amountCents: groupTotal.get(g.id) ?? 0,
+    }))
+    .sort((a, b) => b.amountCents - a.amountCents);
+
+  res.json({
+    totals: {
+      groupCount: groupIds.length,
+      totalSpent,
+      yourPaid,
+      yourShare,
+    },
+    spendByMonth,
+    topCategories,
+    spendByGroup,
+  });
 });
 
 // GET /api/groups/:id — full group detail: members, expenses, balances, simplified debts

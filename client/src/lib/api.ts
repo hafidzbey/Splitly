@@ -76,6 +76,18 @@ export interface Analytics {
   byMonth: { month: string; amountCents: number }[];
 }
 
+export interface Overview {
+  totals: {
+    groupCount: number;
+    totalSpent: number;
+    yourPaid: number;
+    yourShare: number;
+  };
+  spendByMonth: { month: string; amountCents: number }[];
+  topCategories: { category: string; amountCents: number }[];
+  spendByGroup: { name: string; amountCents: number }[];
+}
+
 export const api = {
   register: (body: { name: string; email: string; password: string }) =>
     request<{ token: string; user: User }>('/auth/register', {
@@ -90,6 +102,7 @@ export const api = {
   me: () => request<{ user: User }>('/auth/me'),
 
   listGroups: () => request<{ groups: GroupSummary[] }>('/groups'),
+  overview: () => request<Overview>('/groups/overview'),
   createGroup: (body: {
     name: string;
     description?: string;

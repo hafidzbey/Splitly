@@ -1,11 +1,39 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { api, getToken, setToken, formatCents, type User, type GroupSummary } from '../lib/api';
+import {
+  ResponsiveContainer,
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  BarChart,
+  Bar,
+  PieChart,
+  Pie,
+  Cell,
+  Legend,
+} from 'recharts';
+import {
+  api,
+  getToken,
+  setToken,
+  formatCents,
+  CATEGORY_COLORS,
+  CATEGORY_LABELS,
+  type User,
+  type GroupSummary,
+  type Overview,
+} from '../lib/api';
+
+const BRAND = '#3b64f5';
 
 export default function Dashboard() {
   const navigate = useNavigate();
   const [user, setUser] = useState<User | null>(null);
   const [groups, setGroups] = useState<GroupSummary[]>([]);
+  const [overview, setOverview] = useState<Overview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showCreate, setShowCreate] = useState(false);
@@ -15,9 +43,14 @@ export default function Dashboard() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [me, groupData] = await Promise.all([api.me(), api.listGroups()]);
+      const [me, groupData, ov] = await Promise.all([
+        api.me(),
+        api.listGroups(),
+        api.overview(),
+      ]);
       setUser(me.user);
       setGroups(groupData.groups);
+      setOverview(ov);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load.');
     } finally {
@@ -135,6 +168,173 @@ export default function Dashboard() {
             {showCreate ? 'Cancel' : '+ New group'}
           </button>
         </div>
+
+        {/* Overview charts */}
+        {overview && overview.totals.totalSpent > 0 && (
+          <section className="mt-6 rounded-3xl border border-gray-100 bg-white p-6 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-lg font-bold text-gray-900">
+                  Spending overview
+                </h3>
+                <p className="text-sm text-gray-600">
+                  Across {overview.totals.groupCount} group
+                  {overview.totals.groupCount !== 1 ? 's' : ''} · you paid{' '}
+                  {formatCents(overview.totals.yourPaid)} · your share{' '}
+                  {formatCents(overview.totals.yourShare)}
+                </p>
+              </div>
+              <span className="rounded-full bg-brand-100 px-3 py-1 text-xs font-semibold text-brand-700">
+                Last 6 months
+              </span>
+            </div>
+
+            {/* KPI mini cards */}
+            <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-2xl bg-gray-50 p-3 text-center">
+                <div className="font-display text-xl font-bold text-gray-900">
+                  {formatCents(overview.totals.totalSpent)}
+                </div>
+                <div className="text-xs text-gray-500">Total tracked</div>
+              </div>
+              <div className="rounded-2xl bg-gray-50 p-3 text-center">
+                <div className="font-display text-xl font-bold text-gray-900">
+                  {formatCents(overview.totals.yourPaid)}
+                </div>
+                <div className="text-xs text-gray-500">You paid</div>
+              </div>
+              <div className="rounded-2xl bg-gray-50 p-3 text-center">
+                <div className="font-display text-xl font-bold text-gray-900">
+                  {formatCents(overview.totals.yourShare)}
+                </div>
+                <div className="text-xs text-gray-500">Your share</div>
+              </div>
+              <div className="rounded-2xl bg-gray-50 p-3 text-center">
+                <div className="font-display text-xl font-bold text-gray-900">
+                  {formatCents(overview.totals.totalSpent - overview.totals.yourShare)}
+                </div>
+                <div className="text-xs text-gray-500">Net position</div>
+              </div>
+            </div>
+
+            <div className="mt-5 grid gap-6 lg:grid-cols-3">
+              {/* Monthly trend */}
+              <div className="lg:col-span-2">
+                <h4 className="text-sm font-semibold text-gray-700">
+                  Monthly spending
+                </h4>
+                <div className="mt-2 h-56">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart
+                      data={overview.spendByMonth.map((m) => ({
+                        ...m,
+                        amount: m.amountCents / 100,
+                      }))}
+                    >
+                      <defs>
+                        <linearGradient id="sg" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor={BRAND} stopOpacity={0.35} />
+                          <stop offset="100%" stopColor={BRAND} stopOpacity={0} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                      <XAxis
+                        dataKey="month"
+                        tick={{ fontSize: 10 }}
+                        tickFormatter={(v: string) => {
+                          const [, mm] = v.split('-');
+                          return ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][
+                            Number(mm) - 1
+                          ];
+                        }}
+                      />
+                      <YAxis
+                        tick={{ fontSize: 11 }}
+                        tickFormatter={(v: number) => `$${v}`}
+                      />
+                      <Tooltip formatter={(v: number) => `$${v.toFixed(2)}`} />
+                      <Area
+                        type="monotone"
+                        dataKey="amount"
+                        stroke={BRAND}
+                        strokeWidth={2}
+                        fill="url(#sg)"
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              {/* Categories */}
+              <div>
+                <h4 className="text-sm font-semibold text-gray-700">
+                  By category
+                </h4>
+                <div className="mt-2 h-56">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={overview.topCategories.map((c) => ({
+                          name: CATEGORY_LABELS[c.category] ?? c.category,
+                          value: c.amountCents / 100,
+                        }))}
+                        dataKey="value"
+                        nameKey="name"
+                        innerRadius={45}
+                        outerRadius={75}
+                        paddingAngle={3}
+                      >
+                        {overview.topCategories.map((c, i) => (
+                          <Cell
+                            key={i}
+                            fill={CATEGORY_COLORS[c.category] ?? BRAND}
+                          />
+                        ))}
+                      </Pie>
+                      <Tooltip formatter={(v: number) => `$${v.toFixed(2)}`} />
+                      <Legend wrapperStyle={{ fontSize: 11 }} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            </div>
+
+            {/* By group */}
+            {overview.spendByGroup.length > 0 && (
+              <div className="mt-6">
+                <h4 className="text-sm font-semibold text-gray-700">
+                  Spend by group
+                </h4>
+                <div className="mt-2 h-56">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={overview.spendByGroup.map((g) => ({
+                        name: g.name,
+                        amount: g.amountCents / 100,
+                      }))}
+                      layout="vertical"
+                    >
+                      <CartesianGrid strokeDasharray="3 3" horizontal={false} />
+                      <XAxis
+                        type="number"
+                        tick={{ fontSize: 11 }}
+                        tickFormatter={(v: number) => `$${v}`}
+                      />
+                      <YAxis
+                        type="category"
+                        dataKey="name"
+                        width={130}
+                        tick={{ fontSize: 11 }}
+                      />
+                      <Tooltip formatter={(v: number) => `$${v.toFixed(2)}`} />
+                      <Bar dataKey="amount" fill={BRAND} radius={[0, 6, 6, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
 
         {/* Create group form */}
         {showCreate && (
